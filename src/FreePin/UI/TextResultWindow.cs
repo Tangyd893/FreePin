@@ -16,8 +16,7 @@ namespace FreePin.UI
             MinWidth = 520;
             MinHeight = 360;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            ShowInTaskbar = false;
-            Topmost = true;
+            ShowInTaskbar = true;
             UiTheme.ApplyWindow(this);
 
             var root = new DockPanel { Margin = new Thickness(14) };
@@ -37,6 +36,7 @@ namespace FreePin.UI
                 {
                     Clipboard.SetText(_text.Text ?? string.Empty);
                     _status.Text = "已复制到剪贴板";
+                    Toast.Show("已复制文字到剪贴板");
                 }
                 catch (Exception ex)
                 {

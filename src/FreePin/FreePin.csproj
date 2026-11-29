@@ -21,9 +21,9 @@
     <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)..\..\tools\refasm\build\</TargetFrameworkRootPath>
     <AssemblyTitle>FreePin</AssemblyTitle>
     <Product>FreePin</Product>
-    <Description>轻量截图、贴图与文字识别工具</Description>
-    <Copyright>Copyright © 2026 FreePin</Copyright>
-    <Version>1.0.0</Version>
+    <Description>杞婚噺鎴浘銆佽创鍥句笌鏂囧瓧璇嗗埆宸ュ叿</Description>
+    <Copyright>Copyright 漏 2026 FreePin</Copyright>
+    <Version>1.6.0</Version>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
     <DebugSymbols>true</DebugSymbols>
@@ -100,9 +100,12 @@
     <Compile Include="UI\LongCaptureWindow.cs" />
     <Compile Include="UI\EditorWindow.cs" />
     <Compile Include="UI\PinWindow.cs" />
+    <Compile Include="UI\ImageResultWindow.cs" />
+    <Compile Include="UI\PinManagerWindow.cs" />
     <Compile Include="UI\CacheWindow.cs" />
     <Compile Include="UI\SettingsWindow.cs" />
     <Compile Include="UI\TextResultWindow.cs" />
+    <Compile Include="UI\ToastWindow.cs" />
     <Compile Include="Native\NativeMethods.cs" />
     <EmbeddedResource Include="..\..\assets\freepin.ico">
       <LogicalName>FreePin.freepin.ico</LogicalName>

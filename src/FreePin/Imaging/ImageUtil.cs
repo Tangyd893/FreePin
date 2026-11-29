@@ -2,10 +2,12 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using FreePin.Native;
+using FreePin.Services;
 
 namespace FreePin.Imaging
 {
@@ -80,12 +82,34 @@ namespace FreePin.Imaging
             return transformed;
         }
 
-        public static void SavePng(BitmapSource source, string path)
+        public static void SaveImage(BitmapSource source, string path, string format, int jpegQuality)
         {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ArgumentException("保存路径为空。", nameof(path));
 
-            var encoder = new PngBitmapEncoder();
+            string directory = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory))
+                System.IO.Directory.CreateDirectory(directory);
+
+            string normalized = (format ?? "png").Trim().ToLowerInvariant();
+            BitmapEncoder encoder;
+            if (normalized == "jpg" || normalized == "jpeg")
+            {
+                var jpeg = new JpegBitmapEncoder();
+                jpeg.QualityLevel = Math.Max(60, Math.Min(100, jpegQuality));
+                encoder = jpeg;
+            }
+            else if (normalized == "bmp")
+            {
+                encoder = new BmpBitmapEncoder();
+            }
+            else
+            {
+                encoder = new PngBitmapEncoder();
+            }
+
             encoder.Frames.Add(BitmapFrame.Create(source));
             using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
             {
@@ -93,33 +117,140 @@ namespace FreePin.Imaging
             }
         }
 
+        public static void SavePng(BitmapSource source, string path)
+        {
+            SaveImage(source, path, "png", 92);
+        }
+
         public static void SavePng(Bitmap bitmap, string path)
         {
             bitmap.Save(path, ImageFormat.Png);
         }
 
+        /// <summary>
+        /// Writes the image to the clipboard as CF_DIB.
+        /// WPF's Clipboard.SetImage() goes through OLE and blocks for a full
+        /// second per attempt when another process is holding the clipboard; on
+        /// this machine that turned "press Enter" into a 5 s freeze. The Win32
+        /// path copies the pixels once and gives up after ~70 ms so the capture
+        /// flow never stalls.
+        /// </summary>
         public static void CopyToClipboard(BitmapSource source)
         {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
 
-            Exception last = null;
-            for (int attempt = 0; attempt < 5; attempt++)
+            int width = source.PixelWidth;
+            int height = source.PixelHeight;
+            if (width <= 0 || height <= 0)
+                throw new InvalidOperationException("截图区域无效。");
+
+            BitmapSource frame = source;
+            if (frame.Format != PixelFormats.Bgra32 &&
+                frame.Format != PixelFormats.Pbgra32 &&
+                frame.Format != PixelFormats.Bgr32)
             {
-                try
-                {
-                    Clipboard.SetImage(source);
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    last = ex;
-                    System.Threading.Thread.Sleep(60);
-                }
+                var converted = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+                converted.Freeze();
+                frame = converted;
             }
 
-            if (last != null)
-                throw new InvalidOperationException("复制到剪贴板失败，请稍后重试。", last);
+            int stride = width * 4;
+            int imageSize = stride * height;
+            var pixels = new byte[imageSize];
+            frame.CopyPixels(pixels, stride, 0);
+
+            int headerSize = Marshal.SizeOf(typeof(BitmapInfoHeader));
+            IntPtr handle = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable,
+                (UIntPtr)(uint)(headerSize + imageSize));
+            if (handle == IntPtr.Zero)
+                throw new OutOfMemoryException("剪贴板缓冲区申请失败。");
+
+            IntPtr target = NativeMethods.GlobalLock(handle);
+            if (target == IntPtr.Zero)
+            {
+                NativeMethods.GlobalFree(handle);
+                throw new OutOfMemoryException("剪贴板缓冲区锁定失败。");
+            }
+
+            try
+            {
+                var header = new BitmapInfoHeader
+                {
+                    Size = (uint)headerSize,
+                    Width = width,
+                    Height = height,
+                    Planes = 1,
+                    BitCount = 32,
+                    Compression = 0,
+                    SizeImage = (uint)imageSize
+                };
+                Marshal.StructureToPtr(header, target, false);
+
+                // CF_DIB rows are bottom-up.
+                for (int y = 0; y < height; y++)
+                {
+                    Marshal.Copy(pixels, y * stride,
+                        IntPtr.Add(target, headerSize + (height - 1 - y) * stride), stride);
+                }
+            }
+            finally
+            {
+                NativeMethods.GlobalUnlock(handle);
+            }
+
+            if (!SetClipboardDib(handle))
+            {
+                NativeMethods.GlobalFree(handle);
+                throw new InvalidOperationException("剪贴板被其他程序占用，未能复制。");
+            }
+        }
+
+        /// <summary>
+        /// Hands the DIB to the clipboard. Ownership of <paramref name="dib"/> is
+        /// transferred to the system on success.
+        /// </summary>
+        private static bool SetClipboardDib(IntPtr dib)
+        {
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                if (NativeMethods.OpenClipboard(IntPtr.Zero))
+                {
+                    try
+                    {
+                        if (!NativeMethods.EmptyClipboard())
+                            return false;
+                        if (NativeMethods.SetClipboardData(NativeMethods.CfDib, dib) != IntPtr.Zero)
+                            return true;
+                        Log.Warn("SetClipboardData(CF_DIB) 失败");
+                        return false;
+                    }
+                    finally
+                    {
+                        NativeMethods.CloseClipboard();
+                    }
+                }
+
+                System.Threading.Thread.Sleep(12);
+            }
+
+            return false;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BitmapInfoHeader
+        {
+            public uint Size;
+            public int Width;
+            public int Height;
+            public ushort Planes;
+            public ushort BitCount;
+            public uint Compression;
+            public uint SizeImage;
+            public int XPelsPerMeter;
+            public int YPelsPerMeter;
+            public uint ClrUsed;
+            public uint ClrImportant;
         }
 
         public static BitmapSource LoadIconSource()

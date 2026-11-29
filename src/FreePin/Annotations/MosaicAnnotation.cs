@@ -12,12 +12,30 @@ using DrawingRectangle = System.Drawing.Rectangle;
 
 namespace FreePin.Annotations
 {
+    public enum MosaicMode
+    {
+        Pixelate,
+        Blur
+    }
+
     public sealed class MosaicAnnotation : Annotation
     {
         private BitmapSource _pixelated;
         private bool _dirty = true;
+        private MosaicMode _mode = MosaicMode.Pixelate;
 
         public Rect Area { get; set; }
+
+        public MosaicMode Mode
+        {
+            get { return _mode; }
+            set
+            {
+                if (_mode == value) return;
+                _mode = value;
+                _dirty = true;
+            }
+        }
 
         public override Rect Bounds
         {
@@ -75,6 +93,12 @@ namespace FreePin.Annotations
                 if (width < 2 || height < 2)
                     return;
 
+                if (Mode == MosaicMode.Blur)
+                {
+                    _pixelated = CreateBlur(source, new DrawingRectangle(x, y, width, height));
+                    return;
+                }
+
                 int block = Math.Max(5, Math.Min(12, Math.Min(width, height) / 24));
                 int smallWidth = Math.Max(1, width / block);
                 int smallHeight = Math.Max(1, height / block);
@@ -111,6 +135,90 @@ namespace FreePin.Annotations
             }
         }
 
+        private static BitmapSource CreateBlur(System.Drawing.Bitmap source, DrawingRectangle rect)
+        {
+            using (var crop = new System.Drawing.Bitmap(rect.Width, rect.Height, DrawingPixelFormat.Format32bppArgb))
+            {
+                using (DrawingGraphics graphics = DrawingGraphics.FromImage(crop))
+                {
+                    graphics.CompositingMode = CompositingMode.SourceCopy;
+                    graphics.DrawImage(source, new DrawingRectangle(0, 0, rect.Width, rect.Height), rect,
+                        DrawingGraphicsUnit.Pixel);
+                }
+
+                System.Drawing.Imaging.BitmapData data = crop.LockBits(
+                    new DrawingRectangle(0, 0, crop.Width, crop.Height),
+                    System.Drawing.Imaging.ImageLockMode.ReadWrite, DrawingPixelFormat.Format32bppArgb);
+                try
+                {
+                    int stride = data.Stride;
+                    byte[] bytes = new byte[stride * crop.Height];
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                    int radius = Math.Max(2, Math.Min(14, Math.Min(crop.Width, crop.Height) / 24));
+                    BoxBlur(bytes, crop.Width, crop.Height, stride, radius, true);
+                    BoxBlur(bytes, crop.Width, crop.Height, stride, radius, false);
+                    System.Runtime.InteropServices.Marshal.Copy(bytes, 0, data.Scan0, bytes.Length);
+                }
+                finally
+                {
+                    crop.UnlockBits(data);
+                }
+                return ImageUtil.ToBitmapSource(crop);
+            }
+        }
+
+        private static void BoxBlur(byte[] bytes, int width, int height, int stride, int radius, bool horizontal)
+        {
+            if (radius <= 0) return;
+            byte[] source = (byte[])bytes.Clone();
+            if (horizontal)
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int r = 0, g = 0, b = 0, a = 0, count = 0;
+                        int x0 = Math.Max(0, x - radius), x1 = Math.Min(width - 1, x + radius);
+                        for (int sx = x0; sx <= x1; sx++)
+                        {
+                            int offset = row + sx * 4;
+                            b += source[offset]; g += source[offset + 1]; r += source[offset + 2]; a += source[offset + 3];
+                            count++;
+                        }
+                        int target = row + x * 4;
+                        bytes[target] = (byte)(b / count);
+                        bytes[target + 1] = (byte)(g / count);
+                        bytes[target + 2] = (byte)(r / count);
+                        bytes[target + 3] = (byte)(a / count);
+                    }
+                }
+            }
+            else
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int column = x * 4;
+                    for (int y = 0; y < height; y++)
+                    {
+                        int r = 0, g = 0, b = 0, a = 0, count = 0;
+                        int y0 = Math.Max(0, y - radius), y1 = Math.Min(height - 1, y + radius);
+                        for (int sy = y0; sy <= y1; sy++)
+                        {
+                            int offset = sy * stride + column;
+                            b += source[offset]; g += source[offset + 1]; r += source[offset + 2]; a += source[offset + 3];
+                            count++;
+                        }
+                        int target = y * stride + column;
+                        bytes[target] = (byte)(b / count);
+                        bytes[target + 1] = (byte)(g / count);
+                        bytes[target + 2] = (byte)(r / count);
+                        bytes[target + 3] = (byte)(a / count);
+                    }
+                }
+            }
+        }
+
         public override void Move(double dx, double dy)
         {
             Area = new Rect(Area.X + dx, Area.Y + dy, Area.Width, Area.Height);
@@ -119,7 +227,7 @@ namespace FreePin.Annotations
 
         public override Annotation Clone()
         {
-            var clone = new MosaicAnnotation { Area = Area, _dirty = true };
+            var clone = new MosaicAnnotation { Area = Area, _dirty = true, Mode = Mode };
             CopyStyleTo(clone);
             return clone;
         }

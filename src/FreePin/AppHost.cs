@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -37,7 +38,13 @@ namespace FreePin
         private CacheWindow _cacheWindow;
         private SettingsWindow _settingsWindow;
         private EditorWindow _editor;
+        private readonly List<PinWindow> _pins = new List<PinWindow>();
+        private PinManagerWindow _pinManager;
+        private readonly System.Collections.Concurrent.BlockingCollection<BitmapSource> _cacheQueue =
+            new System.Collections.Concurrent.BlockingCollection<BitmapSource>(8);
+        private System.Threading.Thread _cacheWorker;
         private BitmapSource _lastSource;
+        private IntPtr _previousForeground;
         private double _pinOffset;
         private bool _disposed;
 
@@ -55,6 +62,7 @@ namespace FreePin
         {
             try
             {
+                UiTheme.Apply(_settings.ThemeId);
                 CreateMessageWindow();
                 CreateTray();
                 try
@@ -132,8 +140,10 @@ namespace FreePin
                 return;
 
             var menu = new ContextMenu();
-            menu.Items.Add(TrayItem("截图", _settings.ScreenshotHotkey.Display, StartScreenshotFromTray));
+            menu.Items.Add(TrayItem("截图", _settings.ScreenshotHotkey.Display, () => StartScreenshotFromTray()));
+            menu.Items.Add(TrayItem("全屏截图", _settings.FullscreenHotkey.Display, () => StartScreenshotFromTray(true)));
             menu.Items.Add(TrayItem("贴图", _settings.PinHotkey.Display, PinFromClipboard));
+            menu.Items.Add(TrayItem("贴图管理", null, ShowPinManager));
             menu.Items.Add(TrayItem("最近截图", _settings.CacheHotkey.Display, ShowCache));
             menu.Items.Add(new Separator());
             menu.Items.Add(TrayItem("设置", null, ShowSettings));
@@ -167,6 +177,9 @@ namespace FreePin
                 case HotkeyAction.Screenshot:
                     StartScreenshotFromTray();
                     break;
+                case HotkeyAction.Fullscreen:
+                    StartScreenshotFromTray(true);
+                    break;
                 case HotkeyAction.Pin:
                     PinFromClipboard();
                     break;
@@ -176,14 +189,14 @@ namespace FreePin
             }
         }
 
-        private async void StartScreenshotFromTray()
+        private async void StartScreenshotFromTray(bool fullScreen = false)
         {
             if (_disposed || _settingsWindow != null)
                 return;
 
             // Let the tray menu close before capturing the screen.
             await System.Threading.Tasks.Task.Delay(120);
-            StartScreenshot();
+            StartScreenshot(fullScreen);
         }
 
         private void WarmSmartSelection()
@@ -205,11 +218,11 @@ namespace FreePin
             _smartSelection.PrefetchWindow(foreground);
         }
 
-        private void StartScreenshot()
+        private void StartScreenshot(bool fullScreen = false)
         {
             if (_disposed)
                 return;
-            if (_overlay != null)
+            if (_overlay != null && _overlay.IsVisible)
             {
                 _overlay.Activate();
                 return;
@@ -217,28 +230,70 @@ namespace FreePin
 
             try
             {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 // Start warming the foreground window's accessibility tree
                 // while the screen bitmap is being captured.
-                if (_settings.SmartSelectionEnabled)
+                if (_settings.SmartSelectionEnabled && !fullScreen)
                     _smartSelection.PrefetchForeground();
+                _previousForeground = NativeMethods.GetForegroundWindow();
                 ScreenFrame frame = ScreenCapture.CaptureVirtualScreen();
-                var style = CreateInitialCaptureStyle();
-                var overlay = new CaptureOverlayWindow(frame, frame.Scale, OnCaptureResult, style,
-                    _settings.SmartSelectionEnabled, _smartSelection);
-                _overlay = overlay;
-                overlay.Closed += (s, e) =>
+                long captureMs = clock.ElapsedMilliseconds;
+
+                CaptureStyle style = CreateInitialCaptureStyle();
+                bool smartSelection = _settings.SmartSelectionEnabled && !fullScreen;
+                string saveHint = _settings.OutputAskEachTime ? null : _settings.OutputDirectory;
+
+                if (_overlay == null)
                 {
-                    if (ReferenceEquals(_overlay, overlay))
-                        _overlay = null;
-                    SaveCaptureStyle(overlay.CurrentStyle);
-                };
-                overlay.Show();
-                overlay.Activate();
+                    var overlay = new CaptureOverlayWindow(frame, frame.Scale, OnCaptureResult, style,
+                        smartSelection, _smartSelection, _settings.CaptureDimOpacity,
+                        _settings.ExitHotkey, fullScreen, saveHint);
+                    long builtMs = clock.ElapsedMilliseconds;
+                    _overlay = overlay;
+                    overlay.Suspended += (s, e) => OnOverlaySuspended(overlay);
+                    overlay.Closed += (s, e) =>
+                    {
+                        if (ReferenceEquals(_overlay, overlay))
+                            _overlay = null;
+                    };
+                    EventHandler onFirstRendered = null;
+                    onFirstRendered = (s, e) =>
+                    {
+                        overlay.ContentRendered -= onFirstRendered;
+                        Log.Info("截图已就绪：抓屏 " + captureMs + " ms，构造 " + (builtMs - captureMs) +
+                                 " ms，覆盖层显示 " + clock.ElapsedMilliseconds + " ms");
+                    };
+                    overlay.ContentRendered += onFirstRendered;
+                    overlay.Show();
+                    overlay.Activate();
+                }
+                else
+                {
+                    _overlay.Reopen(frame, style, fullScreen, smartSelection, _settings.ExitHotkey,
+                        _settings.CaptureDimOpacity, saveHint);
+                    Log.Info("截图已就绪：抓屏 " + captureMs + " ms，复用覆盖层 " +
+                             clock.ElapsedMilliseconds + " ms");
+                }
             }
             catch (Exception ex)
             {
                 Log.Error("启动截图失败", ex);
                 Notify("截图失败", ex.Message);
+            }
+        }
+
+        private void OnOverlaySuspended(CaptureOverlayWindow overlay)
+        {
+            SaveCaptureStyle(overlay.CurrentStyle);
+            if (_previousForeground == IntPtr.Zero)
+                return;
+            try
+            {
+                NativeMethods.SetForegroundWindow(_previousForeground);
+            }
+            catch
+            {
+                // focus restoration is best effort
             }
         }
 
@@ -257,8 +312,19 @@ namespace FreePin
         {
             if (!_settings.RememberCaptureStyle || style == null)
                 return;
-            _settings.CaptureColor = CaptureStyle.ToHex(style.Color);
-            _settings.CaptureThickness = style.Thickness;
+
+            string color = CaptureStyle.ToHex(style.Color);
+            double thickness = style.Thickness;
+            // Every capture used to rewrite settings.json even when the user did
+            // not change the pen color or thickness.
+            if (string.Equals(_settings.CaptureColor, color, StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(_settings.CaptureThickness - thickness) < 0.01)
+            {
+                return;
+            }
+
+            _settings.CaptureColor = color;
+            _settings.CaptureThickness = thickness;
             try
             {
                 _settingsService.Save(_settings);
@@ -271,35 +337,42 @@ namespace FreePin
 
         private void OnCaptureResult(CaptureResult result)
         {
-            if (result == null || result.Image == null || result.Source == null)
+            if (result == null || result.Source == null)
+            {
+                if (result != null && result.Image != null)
+                    result.Image.Dispose();
                 return;
+            }
 
             _lastSource = result.Source;
-            _cache.Save(result.Image);
+
+            // Queue the cache write first: it runs on a background thread, so the
+            // capture still lands in "最近截图" even if copying to the clipboard
+            // fails or the user cancels a save dialog.
+            QueueCache(result.Source);
 
             try
             {
                 switch (result.Action)
                 {
                     case CaptureAction.Copy:
-                        ImageUtil.CopyToClipboard(result.Source);
-                        Notify("截图已复制", result.Source.PixelWidth + " × " + result.Source.PixelHeight);
-                        result.Image.Dispose();
+                        CopyCapture(result.Source);
                         break;
 
                     case CaptureAction.Pin:
                         ShowPin(result.Source);
-                        result.Image.Dispose();
                         break;
 
                     case CaptureAction.Save:
                         SaveCapture(result.Source);
-                        result.Image.Dispose();
+                        break;
+
+                    case CaptureAction.SaveAs:
+                        SaveCaptureAs(result.Source);
                         break;
 
                     case CaptureAction.Ocr:
                         ShowOcr(result.Source);
-                        result.Image.Dispose();
                         break;
 
                     case CaptureAction.LongCapture:
@@ -311,7 +384,84 @@ namespace FreePin
             {
                 Log.Error("处理截图结果失败", ex);
                 Notify("截图处理失败", ex.Message);
-                result.Image.Dispose();
+                if (result.Image != null)
+                    result.Image.Dispose();
+            }
+        }
+
+        private void CopyCapture(BitmapSource source)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                ImageUtil.CopyToClipboard(source);
+                watch.Stop();
+                Log.Info("截图已复制: " + source.PixelWidth + " × " + source.PixelHeight +
+                         "，耗时 " + watch.ElapsedMilliseconds + " ms");
+                Toast.Show("已复制  " + source.PixelWidth + " × " + source.PixelHeight);
+            }
+            catch (Exception ex)
+            {
+                watch.Stop();
+                Log.Error("复制到剪贴板失败", ex);
+                Toast.Show(_cache.Enabled
+                    ? "剪贴板被其他程序占用，未能复制；已存入最近截图"
+                    : "剪贴板被其他程序占用，未能复制");
+            }
+        }
+
+        private void QueueCache(BitmapSource source)
+        {
+            if (source == null || !_cache.Enabled)
+                return;
+
+            try
+            {
+                EnsureCacheWorker();
+                _cacheQueue.TryAdd(source);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("排队写入最近截图缓存失败: " + ex.Message);
+            }
+        }
+
+        private void EnsureCacheWorker()
+        {
+            if (_cacheWorker != null)
+                return;
+
+            _cacheWorker = new System.Threading.Thread(CacheWorkerLoop)
+            {
+                IsBackground = true,
+                Name = "FreePin Cache Writer"
+            };
+            _cacheWorker.Start();
+        }
+
+        private void CacheWorkerLoop()
+        {
+            try
+            {
+                foreach (BitmapSource source in _cacheQueue.GetConsumingEnumerable())
+                {
+                    try
+                    {
+                        _cache.Save(source);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("写入最近截图缓存失败: " + ex.Message);
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // shutting down
+            }
+            catch (InvalidOperationException)
+            {
+                // queue completed
             }
         }
 
@@ -386,32 +536,162 @@ namespace FreePin
                 return;
 
             _lastSource = result.Source;
-            _cache.Save(result.Image);
+            QueueCache(result.Source);
             try
             {
-                OpenEditor(result.Image, result.Source, false);
+                var window = new ImageResultWindow(result.Source, SaveCapture, SaveCaptureAs,
+                    ShowPin, ShowOcr);
+                window.Show();
+                window.Activate();
             }
             catch (Exception ex)
             {
-                Log.Error("打开长截图编辑器失败", ex);
+                Log.Error("显示长截图结果失败", ex);
                 Notify("长截图失败", ex.Message);
             }
         }
 
         private void SaveCapture(BitmapSource source)
         {
+            if (source == null)
+                return;
+
+            string format = NormalizeOutputFormat(_settings.OutputFormat);
+            string extension = format == "jpg" ? ".jpg" : ".png";
+            string fileName = "FreePin_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + extension;
+            string targetPath;
+
+            bool ask = _settings.OutputAskEachTime || string.IsNullOrWhiteSpace(_settings.OutputDirectory);
+            if (ask)
+            {
+                var dialog = new SaveFileDialog
+                {
+                    Title = "保存截图",
+                    Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg)|*.jpg",
+                    FilterIndex = format == "jpg" ? 2 : 1,
+                    DefaultExt = extension,
+                    AddExtension = true,
+                    FileName = fileName,
+                    InitialDirectory = Directory.Exists(_settings.OutputDirectory)
+                        ? _settings.OutputDirectory
+                        : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
+                };
+                if (!ShowSaveDialog(dialog))
+                    return;
+                targetPath = dialog.FileName;
+                string selectedFormat = Path.GetExtension(targetPath).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                    ? "jpg" : "png";
+                format = selectedFormat;
+            }
+            else
+            {
+                string dir = _settings.OutputDirectory;
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("创建保存目录失败", ex);
+                    Notify("保存失败", "无法创建默认保存目录：" + ex.Message);
+                    return;
+                }
+                targetPath = Path.Combine(dir, fileName);
+            }
+
+            SaveToPath(source, targetPath, format);
+        }
+
+        /// <summary>
+        /// Encodes and writes on a background thread: a long screenshot can be
+        /// several megapixels and take hundreds of milliseconds to turn into a
+        /// PNG, which used to freeze the result window until the toast appeared.
+        /// </summary>
+        private async void SaveToPath(BitmapSource source, string targetPath, string format)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(targetPath))
+                return;
+
+            try
+            {
+                BitmapSource frame = source;
+                if (!frame.IsFrozen)
+                {
+                    if (!frame.CanFreeze)
+                    {
+                        // Something mutable slipped through; write it on the UI
+                        // thread rather than crossing threads with it.
+                        ImageUtil.SaveImage(frame, targetPath, format, _settings.OutputJpegQuality);
+                        Log.Info("截图已保存: " + targetPath);
+                        Toast.Show("已保存到  " + targetPath);
+                        return;
+                    }
+                    frame.Freeze();
+                }
+
+                int quality = _settings.OutputJpegQuality;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                await System.Threading.Tasks.Task.Run(
+                    () => ImageUtil.SaveImage(frame, targetPath, format, quality));
+                clock.Stop();
+
+                Log.Info("截图已保存: " + targetPath + "（编码 " + clock.ElapsedMilliseconds + " ms）");
+                Toast.Show("已保存到  " + targetPath);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("保存截图失败", ex);
+                Notify("保存失败", ex.Message);
+            }
+        }
+
+        private static bool ShowSaveDialog(SaveFileDialog dialog)
+        {
+            if (dialog == null)
+                return false;
+
+            // Attach the common dialog to the active FreePin window, otherwise
+            // the borderless result window can cover the dialog.
+            var owner = Application.Current == null
+                ? null
+                : Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(w => w.IsVisible && w.IsActive);
+            return owner != null ? dialog.ShowDialog(owner) == true : dialog.ShowDialog() == true;
+        }
+
+        private void SaveCaptureAs(BitmapSource source)
+        {
+            if (source == null)
+                return;
+
+            string format = NormalizeOutputFormat(_settings.OutputFormat);
+            string extension = format == "jpg" ? ".jpg" : ".png";
             var dialog = new SaveFileDialog
             {
-                Title = "保存截图",
-                Filter = "PNG 图片 (*.png)|*.png",
-                DefaultExt = ".png",
+                Title = "另存为",
+                Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg)|*.jpg",
+                FilterIndex = format == "jpg" ? 2 : 1,
+                DefaultExt = extension,
                 AddExtension = true,
-                FileName = "FreePin_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png"
+                FileName = "FreePin_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + extension,
+                InitialDirectory = Directory.Exists(_settings.OutputDirectory)
+                    ? _settings.OutputDirectory
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
             };
-            if (dialog.ShowDialog() != true)
+
+            if (!ShowSaveDialog(dialog))
                 return;
-            ImageUtil.SavePng(source, dialog.FileName);
-            Notify("截图已保存", dialog.FileName);
+
+            string targetPath = dialog.FileName;
+            string selectedFormat = Path.GetExtension(targetPath).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                ? "jpg" : "png";
+            SaveToPath(source, targetPath, selectedFormat);
+        }
+
+        private static string NormalizeOutputFormat(string value)
+        {
+            return string.Equals(value, "jpg", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(value, "jpeg", StringComparison.OrdinalIgnoreCase) ? "jpg" : "png";
         }
 
         private void PinFromClipboard()
@@ -461,11 +741,32 @@ namespace FreePin
                 WindowStartupLocation = WindowStartupLocation.Manual
             };
             Rect area = SystemParameters.WorkArea;
+            double maxWidth = area.Width * 0.72;
+            double maxHeight = area.Height * 0.72;
+            double fit = Math.Min(1, Math.Min(maxWidth / pin.Width, maxHeight / pin.Height));
+            if (fit < 1)
+                pin.ApplyInitialFit(fit);
             _pinOffset = (_pinOffset + 22) % 154;
             pin.Left = area.Left + Math.Max(0, (area.Width - pin.Width) / 2) + _pinOffset;
             pin.Top = area.Top + Math.Max(0, (area.Height - pin.Height) / 2) + _pinOffset;
+            _pins.Add(pin);
+            pin.Closed += (s, e) => _pins.Remove(pin);
             pin.Show();
             pin.Activate();
+        }
+
+        private void ShowPinManager()
+        {
+            if (_pinManager != null)
+            {
+                _pinManager.Activate();
+                _pinManager.Refresh(_pins);
+                return;
+            }
+            _pinManager = new PinManagerWindow(_pins);
+            _pinManager.Closed += (s, e) => _pinManager = null;
+            _pinManager.Show();
+            _pinManager.Activate();
         }
 
         private void ShowCache()
@@ -545,8 +846,20 @@ namespace FreePin
             }
 
             _settings = draft;
+            UiTheme.Apply(draft.ThemeId);
             _cache.UpdateSettings(draft);
             UpdateTrayMenu();
+
+            // The parked overlay is themed at construction time; drop it so the
+            // next capture picks up the new palette instead of showing stale
+            // toolbar colors.
+            if (!string.Equals(backup.ThemeId, draft.ThemeId, StringComparison.OrdinalIgnoreCase) &&
+                _overlay != null && !_overlay.IsVisible)
+            {
+                _overlay.Close();
+                _overlay = null;
+            }
+
             Log.Info("设置已保存");
             return null;
         }
@@ -579,6 +892,19 @@ namespace FreePin
             if (_disposed)
                 return;
             _disposed = true;
+
+            try
+            {
+                // Let the pending cache write finish so the most recent capture
+                // is not lost when the user quits right after taking it.
+                _cacheQueue.CompleteAdding();
+                if (_cacheWorker != null)
+                    _cacheWorker.Join(600);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("等待缓存写入线程结束失败: " + ex.Message);
+            }
 
             try
             {

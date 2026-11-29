@@ -47,6 +47,11 @@ namespace FreePin.Models
             return new HotkeyBinding { Enabled = true, Modifiers = (int)ModifierKeys.Control, VirtualKey = 0x31 };
         }
 
+        public static HotkeyBinding DefaultFullscreen()
+        {
+            return new HotkeyBinding { Enabled = true, Modifiers = (int)(ModifierKeys.Control | ModifierKeys.Shift), VirtualKey = 0x31 };
+        }
+
         public static HotkeyBinding DefaultPin()
         {
             return new HotkeyBinding { Enabled = true, Modifiers = (int)ModifierKeys.Control, VirtualKey = 0x32 };
@@ -56,11 +61,17 @@ namespace FreePin.Models
         {
             return new HotkeyBinding { Enabled = true, Modifiers = (int)ModifierKeys.Control, VirtualKey = 0x33 };
         }
+
+        public static HotkeyBinding DefaultExit()
+        {
+            return new HotkeyBinding { Enabled = true, Modifiers = 0, VirtualKey = 0x1B };
+        }
     }
 
     public enum HotkeyAction
     {
         Screenshot,
+        Fullscreen,
         Pin,
         Cache
     }
@@ -169,7 +180,8 @@ namespace FreePin.Models
             }
         }
 
-        public static bool TryFromKeyboard(ModifierKeys modifiers, Key key, out HotkeyBinding binding, out string error)
+        public static bool TryFromKeyboard(ModifierKeys modifiers, Key key, out HotkeyBinding binding, out string error,
+            bool allowSingleKey = false)
         {
             binding = null;
             error = null;
@@ -189,7 +201,7 @@ namespace FreePin.Models
                 return false;
             }
 
-            if (modifiers == ModifierKeys.None && !IsFunctionKey(virtualKey))
+            if (!allowSingleKey && modifiers == ModifierKeys.None && !IsFunctionKey(virtualKey))
             {
                 error = "为避免误触，请至少使用 Ctrl、Alt、Shift、Win 中的一个修饰键（F1-F24 可单独使用）。";
                 return false;

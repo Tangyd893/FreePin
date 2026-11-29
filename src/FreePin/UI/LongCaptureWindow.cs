@@ -80,7 +80,7 @@ namespace FreePin.UI
             panel.Children.Add(_status);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            buttons.Children.Add(UiTheme.Button("完成", "结束采集并进入编辑器", (s, e) => Complete(), true));
+            buttons.Children.Add(UiTheme.Button("完成", "结束采集并生成结果窗口", (s, e) => Complete(), true));
             buttons.Children.Add(UiTheme.Button("取消", "放弃本次长截图", (s, e) => Cancel()));
             panel.Children.Add(buttons);
 
@@ -157,7 +157,17 @@ namespace FreePin.UI
                 }
 
                 int overlap = FindOverlap(_stitched, frame);
-                int add = overlap > 0 ? frame.Height - overlap : frame.Height;
+                if (overlap <= 0)
+                {
+                    // Never append a full frame when the seam is uncertain: doing so
+                    // duplicates a whole row block in table-like content. Skip this
+                    // frame and let the user continue scrolling a little slower.
+                    frame.Dispose();
+                    _status.Text = "未找到重叠，已跳过一帧（请慢一点滚动）";
+                    return;
+                }
+
+                int add = frame.Height - overlap;
                 if (add < 2)
                 {
                     frame.Dispose();
@@ -250,57 +260,175 @@ namespace FreePin.UI
             }
         }
 
+        private const int SignatureBands = 12;
+
+        /// <summary>
+        /// Finds the vertical scroll distance between the bottom of the stitched
+        /// image and the current frame. Row signatures are used for the search so
+        /// a table row never gets appended twice because the coarse pixel search
+        /// landed one row away from the true match.
+        /// </summary>
         private static unsafe int FindOverlap(DrawingBitmap previous, DrawingBitmap next)
         {
             if (previous == null || next == null)
                 return -1;
-            int width = Math.Min(previous.Width, next.Width);
-            int prevHeight = previous.Height;
-            int nextHeight = next.Height;
-            int minOverlap = Math.Max(16, nextHeight * 10 / 100);
-            int maxOverlap = Math.Min(nextHeight - 4, prevHeight - 4);
-            maxOverlap = Math.Min(maxOverlap, nextHeight * 90 / 100);
-            if (maxOverlap <= minOverlap)
+            if (previous.Width != next.Width || previous.Height < next.Height)
                 return -1;
 
-            int left = width * 6 / 100;
-            int right = width * 88 / 100;
+            int height = next.Height;
+            int minOverlap = Math.Max(32, height / 5);
+            int maxScroll = height - minOverlap;
+            int minScroll = Math.Max(6, height / 100);
+            if (maxScroll <= minScroll)
+                return -1;
+
+            int previousStart = previous.Height - height;
+            float[] previousSignatures = BuildRowSignatures(previous, previousStart, height);
+            float[] nextSignatures = BuildRowSignatures(next, 0, height);
+            float[] rowWeights = BuildRowWeights(nextSignatures, height);
+
+            int[] topScrolls = { -1, -1, -1 };
+            double[] topScores = { double.MaxValue, double.MaxValue, double.MaxValue };
+            for (int scroll = minScroll; scroll <= maxScroll; scroll++)
+            {
+                int overlap = height - scroll;
+                double total = 0;
+                double weightTotal = 0;
+                int previousIndex = scroll * SignatureBands;
+                int nextIndex = 0;
+                for (int y = 0; y < overlap; y++)
+                {
+                    double rowDifference = 0;
+                    for (int band = 0; band < SignatureBands; band++)
+                    {
+                        rowDifference += Math.Abs(
+                            previousSignatures[previousIndex + band] - nextSignatures[nextIndex + band]);
+                    }
+                    double weight = rowWeights[y];
+                    total += rowDifference * weight;
+                    weightTotal += weight;
+                    previousIndex += SignatureBands;
+                    nextIndex += SignatureBands;
+                }
+
+                double score = weightTotal > 0 ? total / weightTotal : double.MaxValue;
+                double content = weightTotal > 0 ? weightTotal / overlap : 0;
+                // A blank strip can match at an arbitrary offset; require some
+                // actual row content before treating it as a valid seam.
+                if (content < 1.15)
+                    continue;
+
+                if (score < topScores[0])
+                {
+                    topScores[2] = topScores[1];
+                    topScrolls[2] = topScrolls[1];
+                    topScores[1] = topScores[0];
+                    topScrolls[1] = topScrolls[0];
+                    topScores[0] = score;
+                    topScrolls[0] = scroll;
+                }
+                else if (score < topScores[1])
+                {
+                    topScores[2] = topScores[1];
+                    topScrolls[2] = topScrolls[1];
+                    topScores[1] = score;
+                    topScrolls[1] = scroll;
+                }
+                else if (score < topScores[2])
+                {
+                    topScores[2] = score;
+                    topScrolls[2] = scroll;
+                }
+            }
+
+            int left = previous.Width * 6 / 100;
+            int right = previous.Width * 88 / 100;
             if (right - left < 12)
             {
                 left = 0;
-                right = width;
+                right = previous.Width;
             }
-            int xStep = Math.Max(2, (right - left) / 36);
+            int xStep = Math.Max(2, (right - left) / 48);
 
-            int coarse = Math.Max(2, (maxOverlap - minOverlap) / 24);
-            int bestOverlap = -1;
-            double bestScore = double.MaxValue;
-            for (int overlap = maxOverlap; overlap >= minOverlap; overlap -= coarse)
+            // Row signatures can tie on a blank strip; verify the best candidates
+            // with real pixels before committing a seam.
+            for (int i = 0; i < topScrolls.Length; i++)
             {
-                double score = ScoreOverlap(previous, next, overlap, left, right, xStep);
-                if (score < bestScore)
+                if (topScrolls[i] < 0 || topScores[i] > 10.0)
+                    break;
+                int overlap = height - topScrolls[i];
+                double pixelScore = ScoreOverlap(previous, next, overlap, left, right, xStep);
+                if (pixelScore <= 12.0)
                 {
-                    bestScore = score;
-                    bestOverlap = overlap;
+                    Log.Info("长截图匹配: scroll=" + topScrolls[i] + ", overlap=" + overlap +
+                             ", signature=" + topScores[i].ToString("0.00") +
+                             ", pixel=" + pixelScore.ToString("0.00"));
+                    return overlap;
                 }
             }
 
-            if (bestOverlap < 0)
-                return -1;
+            return -1;
+        }
 
-            int refineLow = Math.Max(minOverlap, bestOverlap - coarse);
-            int refineHigh = Math.Min(maxOverlap, bestOverlap + coarse);
-            for (int overlap = refineLow; overlap <= refineHigh; overlap++)
+        private static unsafe float[] BuildRowSignatures(DrawingBitmap bitmap, int startY, int height)
+        {
+            var signatures = new float[height * SignatureBands];
+            DrawingBitmapData data = null;
+            try
             {
-                double score = ScoreOverlap(previous, next, overlap, left, right, xStep);
-                if (score < bestScore)
+                data = bitmap.LockBits(new DrawingRectangle(0, 0, bitmap.Width, bitmap.Height),
+                    DrawingImageLockMode.ReadOnly, DrawingPixelFormat.Format32bppArgb);
+                byte* scan = (byte*)data.Scan0;
+                int width = bitmap.Width;
+                for (int y = 0; y < height; y++)
                 {
-                    bestScore = score;
-                    bestOverlap = overlap;
+                    byte* row = scan + (startY + y) * data.Stride;
+                    for (int band = 0; band < SignatureBands; band++)
+                    {
+                        int x0 = band * width / SignatureBands;
+                        int x1 = (band + 1) * width / SignatureBands;
+                        if (x1 <= x0)
+                            x1 = x0 + 1;
+                        long sum = 0;
+                        int count = 0;
+                        for (int x = x0; x < x1; x++)
+                        {
+                            int offset = x * 4;
+                            sum += row[offset] + row[offset + 1] + row[offset + 2];
+                            count += 3;
+                        }
+                        signatures[y * SignatureBands + band] =
+                            count > 0 ? (float)sum / count : 0f;
+                    }
                 }
             }
+            finally
+            {
+                if (data != null)
+                    bitmap.UnlockBits(data);
+            }
+            return signatures;
+        }
 
-            return bestScore <= 18.0 ? bestOverlap : -1;
+        private static float[] BuildRowWeights(float[] signatures, int height)
+        {
+            var weights = new float[height];
+            for (int y = 0; y < height; y++)
+            {
+                float sum = 0;
+                float sumSquares = 0;
+                for (int band = 0; band < SignatureBands; band++)
+                {
+                    float value = signatures[y * SignatureBands + band];
+                    sum += value;
+                    sumSquares += value * value;
+                }
+                float mean = sum / SignatureBands;
+                float variance = sumSquares / SignatureBands - mean * mean;
+                // Text and row boundaries get more weight than blank strips.
+                weights[y] = 1f + Math.Min(24f, variance * 0.5f);
+            }
+            return weights;
         }
 
         private static unsafe double ScoreOverlap(DrawingBitmap previous, DrawingBitmap next, int overlap,

@@ -23,6 +23,7 @@ namespace FreePin.UI
         private readonly Button _roundedButton;
         private readonly Button _undoButton;
         private readonly Button _redoButton;
+        private Button _saveButton;
         private CaptureTool _tool = CaptureTool.Select;
         private Color _selectedColor;
 
@@ -50,6 +51,8 @@ namespace FreePin.UI
             AddTool(tools, "╱", "直线 (L)", CaptureTool.Line);
             AddTool(tools, "↗", "箭头 (A)", CaptureTool.Arrow);
             AddTool(tools, "□", "矩形 (R)，滚轮调粗细", CaptureTool.Rectangle);
+            AddTool(tools, "▦", "马赛克 (M)", CaptureTool.Mosaic);
+            AddTool(tools, "◌", "高斯模糊 (B)", CaptureTool.Blur);
             AddTool(tools, "T", "文字 (T)", CaptureTool.Text);
             AddTool(tools, "◎", "取色器 (I)", CaptureTool.Eyedropper);
 
@@ -127,7 +130,10 @@ namespace FreePin.UI
                 HorizontalAlignment = HorizontalAlignment.Right
             };
             actions.Children.Add(UiTheme.Button("复制", "复制到剪贴板 (Enter)", (s, e) => ActionRequested?.Invoke(CaptureAction.Copy), true));
-            actions.Children.Add(UiTheme.Button("保存", "另存为 PNG (Ctrl+S)", (s, e) => ActionRequested?.Invoke(CaptureAction.Save)));
+            _saveButton = UiTheme.Button("保存", "保存到设置中的默认位置 (Ctrl+S)",
+                (s, e) => ActionRequested?.Invoke(CaptureAction.Save));
+            actions.Children.Add(_saveButton);
+            actions.Children.Add(UiTheme.Button("另存为", "立即选择保存位置 (Ctrl+Shift+S)", (s, e) => ActionRequested?.Invoke(CaptureAction.SaveAs)));
             actions.Children.Add(UiTheme.Button("贴图", "贴到桌面最上层", (s, e) => ActionRequested?.Invoke(CaptureAction.Pin)));
             actions.Children.Add(UiTheme.Button("文字识别", "识别选区文字", (s, e) => ActionRequested?.Invoke(CaptureAction.Ocr)));
             actions.Children.Add(UiTheme.Button("长截图", "滚动页面拼接成长截图", (s, e) => ActionRequested?.Invoke(CaptureAction.LongCapture)));
@@ -153,6 +159,19 @@ namespace FreePin.UI
         public void SetSelectionSize(int width, int height)
         {
             _sizeText.Text = width + " × " + height + " px";
+        }
+
+        /// <summary>
+        /// Shows the real destination on the save button so the user can see
+        /// where "保存" writes without opening settings.
+        /// </summary>
+        public void SetSaveHint(string directory)
+        {
+            if (_saveButton == null)
+                return;
+            _saveButton.ToolTip = string.IsNullOrWhiteSpace(directory)
+                ? "每次保存时询问位置 (Ctrl+S)"
+                : "保存到 " + directory + " (Ctrl+S)";
         }
 
         public void SetTool(CaptureTool tool, bool raise = true)

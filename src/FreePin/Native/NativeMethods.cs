@@ -42,6 +42,24 @@ namespace FreePin.Native
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT point);
 
+        public const int VkShift = 0x10;
+        public const int VkControl = 0x11;
+        public const int VkMenu = 0x12;
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int virtualKey);
+
+        /// <summary>
+        /// Physical key state. WPF's Keyboard.Modifiers goes stale when a
+        /// modifier is released while another window owns focus - exactly what
+        /// happens when Ctrl+1 opens the capture overlay - which silently broke
+        /// the "no modifier" tool shortcuts (P/M/T) and the Esc exit key.
+        /// </summary>
+        public static bool IsKeyDown(int virtualKey)
+        {
+            return (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
         {
@@ -55,6 +73,10 @@ namespace FreePin.Native
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
@@ -113,6 +135,18 @@ namespace FreePin.Native
             SetWindowLongPtr(hWnd, GwlExStyle, new IntPtr(style));
         }
 
+        public static void SetClickThrough(IntPtr hWnd, bool enabled)
+        {
+            if (hWnd == IntPtr.Zero)
+                return;
+            long style = GetWindowLongPtr(hWnd, GwlExStyle).ToInt64();
+            if (enabled)
+                style |= WsExTransparent;
+            else
+                style &= ~WsExTransparent;
+            SetWindowLongPtr(hWnd, GwlExStyle, new IntPtr(style));
+        }
+
         /// <summary>
         /// WPF's message-only helper window is 1x1 but still shows up in Alt+Tab on
         /// some systems. Mark tiny top-level windows as tool windows so Windows hides
@@ -138,6 +172,34 @@ namespace FreePin.Native
 
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
+
+        // ---- clipboard (CF_DIB write) ----
+        public const uint CfDib = 8;
+        public const uint GmemMoveable = 0x0002;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool CloseClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetClipboardData(uint format, IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GlobalUnlock(IntPtr hMem);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);

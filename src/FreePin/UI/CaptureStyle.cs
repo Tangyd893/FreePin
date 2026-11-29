@@ -40,6 +40,8 @@ namespace FreePin.UI
         Line,
         Arrow,
         Rectangle,
+        Mosaic,
+        Blur,
         Text,
         Eyedropper
     }

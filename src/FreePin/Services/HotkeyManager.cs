@@ -174,6 +174,7 @@ namespace FreePin.Services
         private static IEnumerable<HotkeyAction> GetActions()
         {
             yield return HotkeyAction.Screenshot;
+            yield return HotkeyAction.Fullscreen;
             yield return HotkeyAction.Pin;
             yield return HotkeyAction.Cache;
         }
@@ -183,6 +184,7 @@ namespace FreePin.Services
             switch (action)
             {
                 case HotkeyAction.Screenshot: return settings.ScreenshotHotkey;
+                case HotkeyAction.Fullscreen: return settings.FullscreenHotkey;
                 case HotkeyAction.Pin: return settings.PinHotkey;
                 case HotkeyAction.Cache: return settings.CacheHotkey;
                 default: throw new ArgumentOutOfRangeException(nameof(action));
@@ -194,6 +196,7 @@ namespace FreePin.Services
             switch (action)
             {
                 case HotkeyAction.Screenshot: settings.ScreenshotHotkey = binding; break;
+                case HotkeyAction.Fullscreen: settings.FullscreenHotkey = binding; break;
                 case HotkeyAction.Pin: settings.PinHotkey = binding; break;
                 case HotkeyAction.Cache: settings.CacheHotkey = binding; break;
                 default: throw new ArgumentOutOfRangeException(nameof(action));
@@ -205,6 +208,7 @@ namespace FreePin.Services
             switch (action)
             {
                 case HotkeyAction.Screenshot: return "截图";
+                case HotkeyAction.Fullscreen: return "全屏截图";
                 case HotkeyAction.Pin: return "贴图";
                 case HotkeyAction.Cache: return "最近截图";
                 default: return "快捷键";

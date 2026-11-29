@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -19,6 +21,8 @@ namespace FreePin.UI
         private readonly TextBlock _count;
         private readonly TextBlock _status;
         private bool _refreshing;
+        private int _thumbnailToken;
+        private bool _closed;
 
         public CacheWindow(CacheService cache)
         {
@@ -32,8 +36,7 @@ namespace FreePin.UI
             Width = 980;
             Height = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            ShowInTaskbar = false;
-            Topmost = true;
+            ShowInTaskbar = true;
             FontFamily = UiTheme.UiFont;
             Foreground = UiTheme.Brush(UiTheme.Foreground);
             UiTheme.ApplyWindowIcon(this);
@@ -124,6 +127,11 @@ namespace FreePin.UI
                 }
             };
             Loaded += (s, e) => Refresh();
+            Closed += (s, e) =>
+            {
+                _closed = true;
+                _thumbnailToken++;
+            };
         }
 
         public void Refresh()
@@ -131,10 +139,11 @@ namespace FreePin.UI
             if (_refreshing)
                 return;
             _refreshing = true;
+            List<CacheEntry> entries = null;
             try
             {
                 _items.Children.Clear();
-                var entries = _cache.List();
+                entries = _cache.List();
                 _count.Text = entries.Count + " 张";
                 if (entries.Count == 0)
                 {
@@ -171,6 +180,86 @@ namespace FreePin.UI
             {
                 _refreshing = false;
             }
+
+            StartThumbnailLoad(entries);
+        }
+
+        /// <summary>
+        /// Decoding a 2560x1440 PNG into a 240 px thumbnail costs ~10-20 ms per
+        /// file; doing that inline blocked the window for up to a second when the
+        /// cache held a few dozen screenshots. Cards now appear immediately and
+        /// fill in as the background decodes finish.
+        /// </summary>
+        private async void StartThumbnailLoad(List<CacheEntry> entries)
+        {
+            if (entries == null || entries.Count == 0)
+                return;
+
+            try
+            {
+                int token = ++_thumbnailToken;
+                const int batchSize = 3;
+                for (int start = 0; start < entries.Count; start += batchSize)
+                {
+                    if (token != _thumbnailToken || _closed)
+                        return;
+
+                    int count = Math.Min(batchSize, entries.Count - start);
+                    var batch = new CacheEntry[count];
+                    for (int i = 0; i < count; i++)
+                        batch[i] = entries[start + i];
+
+                    var thumbs = new BitmapSource[count];
+                    // Decoding a full-size PNG into a 240 px thumbnail costs
+                    // 10-60 ms; three at a time keeps the list filling in quickly
+                    // without saturating the CPU.
+                    await System.Threading.Tasks.Task.WhenAll(Enumerable.Range(0, count).Select(i =>
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            thumbs[i] = _cache.LoadThumbnail(batch[i], 240);
+                        }))).ConfigureAwait(false);
+
+                    if (token != _thumbnailToken || _closed)
+                        return;
+
+                    // Assignment must happen on the UI thread; do it explicitly
+                    // instead of relying on the captured synchronization context.
+                    _ = Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (token != _thumbnailToken || _closed)
+                            return;
+                        for (int i = 0; i < batch.Length; i++)
+                        {
+                            if (thumbs[i] == null)
+                                continue;
+                            Image target = FindThumbnail(batch[i]);
+                            if (target != null)
+                                target.Source = thumbs[i];
+                        }
+                    }));
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("加载缓存缩略图失败: " + ex.Message);
+            }
+        }
+
+        private Image FindThumbnail(CacheEntry entry)
+        {
+            foreach (UIElement element in _items.Children)
+            {
+                var card = element as Border;
+                if (card == null || !ReferenceEquals(card.Tag, entry))
+                    continue;
+                var stack = card.Child as StackPanel;
+                if (stack == null || stack.Children.Count == 0)
+                    return null;
+                var imageBorder = stack.Children[0] as Border;
+                return imageBorder == null ? null : imageBorder.Child as Image;
+            }
+
+            return null;
         }
 
         private UIElement BuildCard(CacheEntry entry)
@@ -179,8 +268,7 @@ namespace FreePin.UI
             {
                 Width = 176,
                 Height = 106,
-                Stretch = Stretch.Uniform,
-                Source = _cache.LoadThumbnail(entry, 240)
+                Stretch = Stretch.Uniform
             };
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
 

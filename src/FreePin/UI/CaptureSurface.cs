@@ -18,22 +18,27 @@ namespace FreePin.UI
 {
     internal sealed class CaptureSurface : Canvas
     {
-        private static readonly Color DimColor = Color.FromArgb(112, 16, 14, 12);
+        private SolidColorBrush _dimBrush;
         private static readonly double[] HandlePoints = { 0, 0.5, 1 };
+        private static readonly Pen WhiteBorderPen = CreateWhiteBorderPen();
+        private static readonly Brush HandleFill = CreateHandleFill();
         private const double HandleSize = 7;
         private const double HandleHitTolerance = 8;
         private const double MinSelection = 2;
         private const double SmartDragThreshold = 4;
 
-        private readonly ScreenFrame _frame;
+        private ScreenFrame _frame;
         private readonly double _scale;
         private readonly List<Annotation> _annotations = new List<Annotation>();
         private readonly Stack<List<Annotation>> _undo = new Stack<List<Annotation>>();
         private readonly Stack<List<Annotation>> _redo = new Stack<List<Annotation>>();
         private readonly CaptureStyle _style;
+        private readonly Pen _handlePen;
 
         private DrawingRectangle _selection;
-        private DrawingRectangle _smartCandidate;
+        private DrawingRectangle _selectionBaseRect;
+        private DrawingBitmap _selectionBase;
+        private bool _selectionBaseValid;        private DrawingRectangle _smartCandidate;
         private bool _hasSmartCandidate;
         private bool _smartPendingClick;
         private Point _smartDownPhysical;
@@ -59,11 +64,18 @@ namespace FreePin.UI
         private Point _dragStartPhysical;
         private DrawingRectangle _dragStartSelection;
 
-        public CaptureSurface(ScreenFrame frame, double scale, CaptureStyle style = null)
+        public CaptureSurface(ScreenFrame frame, double scale, CaptureStyle style = null, double dimOpacity = 0.45)
         {
             _frame = frame ?? throw new ArgumentNullException(nameof(frame));
             _scale = scale <= 0 ? 1 : scale;
             _style = style ?? new CaptureStyle();
+            var handleBrush = new SolidColorBrush(UiTheme.Accent);
+            handleBrush.Freeze();
+            _handlePen = new Pen(handleBrush, 1.4);
+            _handlePen.Freeze();
+            byte alpha = (byte)Math.Round(Math.Max(0, Math.Min(1, dimOpacity)) * 255);
+            _dimBrush = new SolidColorBrush(Color.FromArgb(alpha, 16, 14, 12));
+            _dimBrush.Freeze();
             Background = Brushes.Transparent;
             ClipToBounds = true;
             Focusable = true;
@@ -72,12 +84,75 @@ namespace FreePin.UI
             InputMethod.SetIsInputMethodEnabled(this, false);
         }
 
+        /// <summary>
+        /// Prepares the same surface for another capture: new screen frame, new
+        /// style values, and every piece of per-capture state cleared. Reusing
+        /// the visual tree is what keeps the second capture from paying WPF's
+        /// ~200 ms first-frame cost again.
+        /// </summary>
+        internal void Reopen(ScreenFrame frame, double dimOpacity)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+
+            ReleaseCachedResources();
+            _frame = frame;
+
+            byte alpha = (byte)Math.Round(Math.Max(0, Math.Min(1, dimOpacity)) * 255);
+            _dimBrush = new SolidColorBrush(Color.FromArgb(alpha, 16, 14, 12));
+            _dimBrush.Freeze();
+
+            // Drop every trace of the previous capture before the first paint.
+            RemoveTextBox();
+            _preview = null;
+            _selected = null;
+            _dragAnnotation = null;
+            _pendingSnapshot = null;
+            _annotations.Clear();
+            _undo.Clear();
+            _redo.Clear();
+            _selection = new DrawingRectangle();
+            _selectionBaseRect = new DrawingRectangle();
+            _smartCandidate = new DrawingRectangle();
+            _hasSmartCandidate = false;
+            _smartPendingClick = false;
+            _creating = false;
+            _resizing = false;
+            _moving = false;
+            _drawing = false;
+            _draggingAnnotation = false;
+            _dragMoved = false;
+            _clearOnCreate = false;
+            _handle = SelectionHandle.None;
+            _lastLogical = new Point();
+            _lastPhysical = new Point();
+            _dragStartLogical = new Point();
+            _dragStartPhysical = new Point();
+            _dragStartSelection = new DrawingRectangle();
+            _tool = CaptureTool.Select;
+            _toolBeforeEyedropper = CaptureTool.Pen;
+            Cursor = Cursors.Cross;
+
+            InvalidateVisual();
+        }
+
+        /// <summary>
+        /// Drops the screen frame reference (and its native bitmap) while the
+        /// overlay is parked between captures.
+        /// </summary>
+        internal void DetachFrame()
+        {
+            ReleaseCachedResources();
+            _frame = null;
+        }
+
         public event EventHandler SelectionChanged;
         public event EventHandler AnnotationsChanged;
         public event EventHandler StyleChanged;
         public event EventHandler ToolChanged;
         public event EventHandler CursorMoved;
         public event EventHandler SmartCandidateChanged;
+        public event EventHandler CancelRequested;
 
         public DrawingRectangle Selection
         {
@@ -87,6 +162,17 @@ namespace FreePin.UI
         public bool HasSelection
         {
             get { return _selection.Width >= MinSelection && _selection.Height >= MinSelection; }
+        }
+
+        public void SelectFullScreen()
+        {
+            _creating = false;
+            _resizing = false;
+            _moving = false;
+            _selection = new DrawingRectangle(0, 0, _frame.Bounds.Width, _frame.Bounds.Height);
+            ClearSmartCandidate();
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
+            InvalidateVisual();
         }
 
         public bool HasSmartCandidate
@@ -143,6 +229,8 @@ namespace FreePin.UI
         {
             get { return _style; }
         }
+
+        public string ExitKeyHint { get; set; } = "Esc";
 
         public CaptureTool Tool
         {
@@ -337,6 +425,29 @@ namespace FreePin.UI
             OnSmartCandidateChanged();
         }
 
+        /// <summary>
+        /// Turns the smart-selection highlight into the actual selection, so
+        /// Enter can capture the highlighted window without dragging first.
+        /// </summary>
+        public bool SelectSmartCandidate()
+        {
+            if (!_hasSmartCandidate)
+                return false;
+            if (_smartCandidate.Width < MinSelection || _smartCandidate.Height < MinSelection)
+                return false;
+
+            _selection = _smartCandidate;
+            _hasSmartCandidate = false;
+            _smartCandidate = new DrawingRectangle();
+            _creating = false;
+            _resizing = false;
+            _moving = false;
+            RaiseSelectionChanged();
+            UpdateCursor();
+            InvalidateVisual();
+            return true;
+        }
+
         private void OnSmartCandidateChanged()
         {
             EventHandler handler = SmartCandidateChanged;
@@ -465,12 +576,15 @@ namespace FreePin.UI
 
         protected override void OnRender(DrawingContext dc)
         {
+            if (_frame == null)
+                return;
+
             var full = new Rect(0, 0, ActualWidth, ActualHeight);
             if (full.Width <= 0 || full.Height <= 0)
                 return;
 
             dc.DrawImage(_frame.ImageSource, full);
-            dc.DrawRectangle(new SolidColorBrush(DimColor), null, full);
+            dc.DrawRectangle(_dimBrush, null, full);
 
             if (HasSelection)
             {
@@ -485,12 +599,8 @@ namespace FreePin.UI
             if (HasSelection)
             {
                 Rect selected = ToLogical(_selection);
-                var white = new SolidColorBrush(Colors.White);
-                white.Freeze();
-                var border = new Pen(white, 1.5);
-                border.Freeze();
-                dc.DrawRectangle(null, border, selected);
-                DrawHandles(dc, selected);
+                dc.DrawRectangle(null, WhiteBorderPen, selected);
+                DrawHandles(dc, selected, _handlePen, HandleFill);
             }
             else
             {
@@ -509,13 +619,33 @@ namespace FreePin.UI
             dc.PushTransform(new TranslateTransform(selected.X, selected.Y));
             dc.PushTransform(new ScaleTransform(1 / _scale, 1 / _scale));
 
+            DrawingBitmap selectionBase = null;
+            bool needsBase = _preview is MosaicAnnotation;
+            if (!needsBase)
+            {
+                foreach (Annotation item in _annotations)
+                {
+                    if (item is MosaicAnnotation) { needsBase = true; break; }
+                }
+            }
+            if (needsBase)
+                selectionBase = GetSelectionBase();
+
             foreach (Annotation annotation in _annotations)
             {
+                var mosaic = annotation as MosaicAnnotation;
+                if (mosaic != null && selectionBase != null)
+                    mosaic.EnsureMosaic(selectionBase);
                 annotation.Draw(dc, _frame.ImageSource);
             }
 
             if (_preview != null)
+            {
+                var previewMosaic = _preview as MosaicAnnotation;
+                if (previewMosaic != null && selectionBase != null)
+                    previewMosaic.EnsureMosaic(selectionBase);
                 _preview.Draw(dc, _frame.ImageSource);
+            }
 
             dc.Pop();
             dc.Pop();
@@ -524,7 +654,8 @@ namespace FreePin.UI
 
         private void DrawHint(DrawingContext dc, Rect full)
         {
-            var text = new FormattedText("拖动鼠标框选区域 · 框选后可直接标注 · Enter 复制 · Esc 取消",
+            var text = new FormattedText("拖动鼠标框选区域 · 悬停高亮窗口时按 Enter 可直接复制 · 框选后可直接标注 · " +
+                                         (ExitKeyHint ?? "Esc") + " / 右键 取消",
                 CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 new Typeface(new FontFamily("Microsoft YaHei UI"), FontStyles.Normal,
                     FontWeights.Normal, FontStretches.Normal), 15,
@@ -536,12 +667,8 @@ namespace FreePin.UI
             dc.DrawText(text, new Point(box.X + 15, box.Y + 9));
         }
 
-        private static void DrawHandles(DrawingContext dc, Rect rect)
+        private static void DrawHandles(DrawingContext dc, Rect rect, Pen handlePen, Brush handleFill)
         {
-            var fill = new SolidColorBrush(Color.FromRgb(255, 251, 243));
-            fill.Freeze();
-            var pen = new Pen(new SolidColorBrush(UiTheme.Accent), 1.4);
-            pen.Freeze();
             foreach (double fy in HandlePoints)
             {
                 foreach (double fx in HandlePoints)
@@ -549,10 +676,26 @@ namespace FreePin.UI
                     if (fx == 0.5 && fy == 0.5)
                         continue;
                     var point = new Point(rect.Left + rect.Width * fx, rect.Top + rect.Height * fy);
-                    dc.DrawRectangle(fill, pen, new Rect(point.X - HandleSize / 2, point.Y - HandleSize / 2,
-                        HandleSize, HandleSize));
+                    dc.DrawRectangle(handleFill, handlePen, new Rect(point.X - HandleSize / 2,
+                        point.Y - HandleSize / 2, HandleSize, HandleSize));
                 }
             }
+        }
+
+        private static Pen CreateWhiteBorderPen()
+        {
+            var brush = new SolidColorBrush(Colors.White);
+            brush.Freeze();
+            var pen = new Pen(brush, 1.5);
+            pen.Freeze();
+            return pen;
+        }
+
+        private static Brush CreateHandleFill()
+        {
+            var brush = new SolidColorBrush(Color.FromRgb(255, 251, 243));
+            brush.Freeze();
+            return brush;
         }
 
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -829,6 +972,22 @@ namespace FreePin.UI
                         Color = _style.Color,
                         Thickness = _style.Thickness
                     };
+                case CaptureTool.Mosaic:
+                    return new MosaicAnnotation
+                    {
+                        Area = new Rect(start, start),
+                        Mode = MosaicMode.Pixelate,
+                        Color = _style.Color,
+                        Thickness = _style.Thickness
+                    };
+                case CaptureTool.Blur:
+                    return new MosaicAnnotation
+                    {
+                        Area = new Rect(start, start),
+                        Mode = MosaicMode.Blur,
+                        Color = _style.Color,
+                        Thickness = _style.Thickness
+                    };
                 default:
                     return null;
             }
@@ -866,6 +1025,9 @@ namespace FreePin.UI
             var rect = _preview as RectangleAnnotation;
             if (rect != null)
                 rect.Area = Normalize(new Rect(relativeStart, end));
+            var mosaic = _preview as MosaicAnnotation;
+            if (mosaic != null)
+                mosaic.Area = Normalize(new Rect(relativeStart, end));
             InvalidateVisual();
         }
 
@@ -883,6 +1045,9 @@ namespace FreePin.UI
             var rect = _preview as RectangleAnnotation;
             if (rect != null)
                 valid = rect.Area.Width >= 2 && rect.Area.Height >= 2;
+            var mosaic = _preview as MosaicAnnotation;
+            if (mosaic != null)
+                valid = mosaic.Area.Width >= 3 && mosaic.Area.Height >= 3;
             var freehand = _preview as FreehandAnnotation;
             if (freehand != null)
                 valid = freehand.Points.Count >= 2;
@@ -1099,6 +1264,24 @@ namespace FreePin.UI
                 Cursor = _tool == CaptureTool.Select ? Cursors.Arrow : Cursors.Cross;
         }
 
+        /// <summary>
+        /// Right-click leaves the capture. It is the only mouse-only way out, so
+        /// the overlay can never trap the user when the keyboard misbehaves.
+        /// </summary>
+        protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+        {
+            base.OnMouseRightButtonDown(e);
+            if (_textBox != null)
+            {
+                CancelText();
+                e.Handled = true;
+                return;
+            }
+
+            CancelRequested?.Invoke(this, EventArgs.Empty);
+            e.Handled = true;
+        }
+
         private void Select(Annotation annotation)
         {
             foreach (Annotation item in _annotations)
@@ -1121,7 +1304,50 @@ namespace FreePin.UI
 
         private void RaiseSelectionChanged()
         {
+            InvalidateSelectionBase();
             SelectionChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>
+        /// Cached crop of the selected region, used as the source pixels for
+        /// mosaic/blur annotations. Cropping on every render made mosaic editing
+        /// stutter, because a 2560x1440 crop costs ~5 ms per frame.
+        /// </summary>
+        private DrawingBitmap GetSelectionBase()
+        {
+            if (_frame == null)
+                return null;
+            if (_selectionBase != null && _selectionBaseValid && _selectionBaseRect == _selection)
+                return _selectionBase;
+
+            ReleaseSelectionBase();
+            if (_selection.Width < 2 || _selection.Height < 2)
+                return null;
+
+            _selectionBase = ScreenCapture.Crop(_frame.Bitmap, _selection);
+            _selectionBaseRect = _selection;
+            _selectionBaseValid = true;
+            return _selectionBase;
+        }
+
+        private void InvalidateSelectionBase()
+        {
+            _selectionBaseValid = false;
+            ReleaseSelectionBase();
+        }
+
+        private void ReleaseSelectionBase()
+        {
+            if (_selectionBase != null)
+            {
+                _selectionBase.Dispose();
+                _selectionBase = null;
+            }
+        }
+
+        internal void ReleaseCachedResources()
+        {
+            ReleaseSelectionBase();
         }
 
         private void RaiseAnnotationsChanged()
@@ -1278,6 +1504,8 @@ namespace FreePin.UI
 
         private Rect FrameBounds()
         {
+            if (_frame == null)
+                return new Rect();
             return new Rect(0, 0, _frame.Bounds.Width, _frame.Bounds.Height);
         }
 
