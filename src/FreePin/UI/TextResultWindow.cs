@@ -54,7 +54,9 @@ namespace FreePin.UI
             DockPanel.SetDock(toolbar, Dock.Top);
             root.Children.Add(toolbar);
 
-            var status = UiTheme.Text("识别结果可直接编辑，改完再复制。", 12, UiTheme.Muted);
+            var status = UiTheme.Text(
+                "识别到 " + (text ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty).Length +
+                " 字，可直接编辑，改完再复制。", 12, UiTheme.Muted);
             status.Margin = new Thickness(0, 8, 0, 0);
             _status = status;
             DockPanel.SetDock(status, Dock.Bottom);

@@ -135,7 +135,7 @@ namespace FreePin.UI
             actions.Children.Add(_saveButton);
             actions.Children.Add(UiTheme.Button("另存为", "立即选择保存位置 (Ctrl+Shift+S)", (s, e) => ActionRequested?.Invoke(CaptureAction.SaveAs)));
             actions.Children.Add(UiTheme.Button("贴图", "贴到桌面最上层", (s, e) => ActionRequested?.Invoke(CaptureAction.Pin)));
-            actions.Children.Add(UiTheme.Button("文字识别", "识别选区文字", (s, e) => ActionRequested?.Invoke(CaptureAction.Ocr)));
+            actions.Children.Add(UiTheme.Button("文字识别", "识别选区文字 (O)", (s, e) => ActionRequested?.Invoke(CaptureAction.Ocr)));
             actions.Children.Add(UiTheme.Button("长截图", "滚动页面拼接成长截图", (s, e) => ActionRequested?.Invoke(CaptureAction.LongCapture)));
             actions.Children.Add(UiTheme.Button("取消", "取消截图 (Esc)", (s, e) => ActionRequested?.Invoke(CaptureAction.Cancel)));
             Grid.SetColumn(actions, 1);

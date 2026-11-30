@@ -70,6 +70,14 @@ namespace FreePin.UI
         public CaptureStyle CurrentStyle { get; }
 
         /// <summary>
+        /// What the last capture asked for; the owner uses it to decide whether the
+        /// previous foreground window should get focus back (copy/save) or whether
+        /// the app keeps it because a result window is about to open (OCR, long
+        /// capture).
+        /// </summary>
+        public CaptureAction? LastAction { get; private set; }
+
+        /// <summary>
         /// Raised after the overlay has hidden itself (or was cancelled) and the
         /// screen frame is released, so the owner can restore focus and persist
         /// the pen style before the capture result is handled.
@@ -442,7 +450,7 @@ namespace FreePin.UI
                 if (_surface.HasSelection)
                     Finish(CaptureAction.Copy);
                 else if (key == Key.Enter)
-                    CaptureWithoutSelection();
+                    CaptureWithoutSelection(false);
                 e.Handled = true;
                 return;
             }
@@ -452,6 +460,16 @@ namespace FreePin.UI
                     Finish((modifiers & ModifierKeys.Shift) != 0
                         ? CaptureAction.SaveAs
                         : CaptureAction.Save);
+                e.Handled = true;
+                return;
+            }
+
+            if (key == Key.O && (modifiers & (ModifierKeys.Alt | ModifierKeys.Shift)) == 0)
+            {
+                if (!_surface.HasSelection)
+                    CaptureWithoutSelection(true);
+                else
+                    Finish(CaptureAction.Ocr);
                 e.Handled = true;
                 return;
             }
@@ -489,22 +507,26 @@ namespace FreePin.UI
         }
 
         /// <summary>
-        /// Enter right after opening the overlay must do something: it captures
-        /// the window/control that the smart highlight is showing, and falls back
-        /// to the whole screen when nothing is highlighted.
+        /// Enter/O with no rectangle yet: use the window/control under the
+        /// highlight, and fall back to the whole screen when nothing is
+        /// highlighted.
         /// </summary>
-        private void CaptureWithoutSelection()
+        private void CaptureWithoutSelection(bool ocr)
         {
+            CaptureAction action = ocr ? CaptureAction.Ocr : CaptureAction.Copy;
+            string keyName = ocr ? "O" : "Enter";
+
             if (ConfirmSmartCandidate())
             {
-                Log.Info("Enter 确认高亮选区：" + _surface.Selection.Width + " × " + _surface.Selection.Height);
-                Finish(CaptureAction.Copy);
+                Log.Info(keyName + " 确认高亮选区：" + _surface.Selection.Width + " × " +
+                         _surface.Selection.Height);
+                Finish(action);
                 return;
             }
 
             _surface.SelectFullScreen();
-            Log.Info("Enter 无选区，按整屏复制");
-            Finish(CaptureAction.Copy);
+            Log.Info(keyName + " 无选区，按整屏" + (ocr ? "识别" : "复制"));
+            Finish(action);
         }
 
         private bool ConfirmSmartCandidate()
@@ -927,6 +949,7 @@ namespace FreePin.UI
             if (_finished || !_surface.HasSelection || _frame == null)
                 return;
             _finished = true;
+            LastAction = action;
             CancelSmartDetection();
             var clock = Stopwatch.StartNew();
 

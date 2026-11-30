@@ -24,7 +24,7 @@
     <Product>FreePin</Product>
     <Description>轻量截图、贴图与文字识别工具</Description>
     <Copyright>Copyright © 2026 FreePin</Copyright>
-    <Version>1.6.1</Version>
+    <Version>1.7.0</Version>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
     <DebugSymbols>true</DebugSymbols>

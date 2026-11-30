@@ -9,6 +9,7 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using FreePin.Imaging;
+using FreePin.Native;
 using WpfBorder = System.Windows.Controls.Border;
 using WpfButton = System.Windows.Controls.Button;
 using WpfContentPresenter = System.Windows.Controls.ContentPresenter;
@@ -278,6 +279,39 @@ namespace FreePin.UI
             window.Foreground = Brush(Foreground);
             window.Background = Brush(Background);
             ApplyWindowIcon(window);
+        }
+
+        /// <summary>
+        /// Shows a window and makes sure it is actually in front. Plain
+        /// Activate() is often ignored right after the capture overlay closes
+        /// (the previous foreground window has been restored by then), which left
+        /// the OCR / long capture result windows hidden behind other apps.
+        /// </summary>
+        public static void ShowInFront(Window window)
+        {
+            if (window == null)
+                return;
+
+            try
+            {
+                window.Show();
+                window.Activate();
+
+                IntPtr handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                if (handle != IntPtr.Zero && NativeMethods.SetForegroundWindow(handle))
+                    return;
+
+                // The brief topmost toggle is the reliable fallback when Windows
+                // refuses the foreground switch.
+                bool topmost = window.Topmost;
+                window.Topmost = true;
+                window.Topmost = topmost;
+                window.Activate();
+            }
+            catch (Exception ex)
+            {
+                Services.Log.Warn("窗口置前失败: " + ex.Message);
+            }
         }
 
         public static void ApplyWindowIcon(Window window)

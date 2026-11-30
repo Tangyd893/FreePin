@@ -289,6 +289,20 @@ namespace FreePin
         private void OnOverlaySuspended(CaptureOverlayWindow overlay)
         {
             SaveCaptureStyle(overlay.CurrentStyle);
+
+            // OCR and long capture open a result window right away. Handing the
+            // foreground back to the previous app first would make that window
+            // fail to activate and stay hidden behind it, so keep focus until the
+            // result window has been shown.
+            CaptureAction? action = overlay.LastAction;
+            if (action == CaptureAction.Ocr || action == CaptureAction.LongCapture)
+                return;
+
+            RestorePreviousForeground();
+        }
+
+        private void RestorePreviousForeground()
+        {
             if (_previousForeground == IntPtr.Zero)
                 return;
             try
@@ -481,10 +495,22 @@ namespace FreePin
 
             try
             {
+                Toast.Show("正在识别文字…");
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 string text = await _ocr.RecognizeAsync(source);
+                clock.Stop();
+                int characters = (text ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty).Length;
+                Log.Info("文字识别完成：" + clock.ElapsedMilliseconds + " ms，" + characters + " 字");
+
+                if (characters == 0)
+                {
+                    Toast.Show("没有识别到文字");
+                    return;
+                }
+
                 var window = new TextResultWindow(source, text, _ocr.LanguageName);
-                window.Show();
-                window.Activate();
+                window.Closed += (s, e) => RestorePreviousForeground();
+                UiTheme.ShowInFront(window);
             }
             catch (Exception ex)
             {
@@ -545,8 +571,8 @@ namespace FreePin
             {
                 var window = new ImageResultWindow(result.Source, SaveCapture, SaveCaptureAs,
                     ShowPin, ShowOcr);
-                window.Show();
-                window.Activate();
+                window.Closed += (s, e) => RestorePreviousForeground();
+                UiTheme.ShowInFront(window);
             }
             catch (Exception ex)
             {
@@ -769,8 +795,7 @@ namespace FreePin
             }
             _pinManager = new PinManagerWindow(_pins);
             _pinManager.Closed += (s, e) => _pinManager = null;
-            _pinManager.Show();
-            _pinManager.Activate();
+            UiTheme.ShowInFront(_pinManager);
         }
 
         private void ShowCache()
@@ -781,17 +806,14 @@ namespace FreePin
             {
                 if (_cacheWindow != null)
                 {
-                    if (!_cacheWindow.IsVisible)
-                        _cacheWindow.Show();
-                    _cacheWindow.Activate();
+                    UiTheme.ShowInFront(_cacheWindow);
                     _cacheWindow.Refresh();
                     return;
                 }
 
                 _cacheWindow = new CacheWindow(_cache);
                 _cacheWindow.Closed += (s, e) => _cacheWindow = null;
-                _cacheWindow.Show();
-                _cacheWindow.Activate();
+                UiTheme.ShowInFront(_cacheWindow);
             }
             catch (Exception ex)
             {

@@ -2,7 +2,7 @@
   <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Framework 4.8">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/UI-WPF-7B5AA6?style=for-the-badge" alt="WPF">
-  <img src="https://img.shields.io/badge/Version-1.6.1-B44E32?style=for-the-badge" alt="v1.6.1">
+  <img src="https://img.shields.io/badge/Version-1.7.0-B44E32?style=for-the-badge" alt="v1.7.0">
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge" alt="MIT">
 </p>
 
@@ -170,7 +170,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 
 ### 🔤 OCR 与长截图
 
-- **OCR**：使用 Windows 自带的 `Windows.Media.Ocr`，识别结果按视觉行自动换行；结果文字可直接编辑后再复制。当前机器识别语言为简体中文（zh-Hans-CN），其他语言取决于 Windows 语言包。
+- **OCR**：使用 Windows 自带的 `Windows.Media.Ocr`，结果按视觉行自动换行，文字可直接编辑后再复制。遮罩里按 `O` 即可识别当前选区（没有选区时识别高亮窗口或整屏）。
+- **字幕/深色画面优化**：整幅图偏暗时先做一次白字二值化（170/200 两档阈值择优），字迹不再被背景吃掉；随后按单词框重建每行，中文不加空格、英文只保留词间空格、标点前后不空格，并修正 `whO → who` 这类大小写误判。实测电影双语字幕：`想要一切的我七十五年前就被冻死了` / `The guy who wanted that went in the ice 75 years ago.`，单行识别 50–120 ms，整屏约 350 ms。
+- **浅色画面**：文档、大多数界面识别时走原图路径，必要时再用 2× 放大重试（引擎更容易把 `fox` 认成 `f0)(`，放大后恢复正常）。
+- **已知限制**：识别准确率取决于系统安装的 OCR 语言包。当前只装了简体中文引擎，英文个别短词（如 `all`）可能被漏掉或两个词被合并；在「设置 → 时间和语言 → 语言」补装英文 OCR 后英文会更准。
 - **长截图**：选择区域后点「长截图」，滚动页面，工具条会自动拼接；完成后打开结果窗口，可直接复制、保存、另存为、贴图或 OCR，不再绕回编辑器。接缝使用行签名 + 像素校验：重复的比分/队名行不会重复追加；找不到可靠重叠时跳过该帧，而不是整帧硬拼。
 - **贴图 OCR**：贴图右键菜单可直接识别文字，结果窗口可编辑；复制、保存成功后会在屏幕顶部出现短暂提示，不会把普通窗口固定在所有应用最前。
 
@@ -237,6 +240,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 | 保存到默认位置 | `Ctrl+S` |
 | 另存为（现场选路径） | `Ctrl+Shift+S` |
 | 取消/退出 | 退出键（默认 `Esc`；单击或双击均可），或**鼠标右键**，或右上角「✕ 取消」 |
+| 文字识别（选区 / 高亮窗口 / 整屏） | `O` |
 | 整屏选中（进入遮罩后） | `1` |
 | 选择/移动 | `V` |
 | 画笔 | `P` |
