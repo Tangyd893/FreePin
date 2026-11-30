@@ -252,6 +252,66 @@ namespace FreePin.Native
             }
         }
 
+        // ---- DPI diagnostics ----
+        public static readonly IntPtr DpiAwarenessUnaware = new IntPtr(-1);
+        public static readonly IntPtr DpiAwarenessSystem = new IntPtr(-2);
+        public static readonly IntPtr DpiAwarenessPerMonitor = new IntPtr(-3);
+        public static readonly IntPtr DpiAwarenessPerMonitorV2 = new IntPtr(-4);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetThreadDpiAwarenessContext();
+
+        [DllImport("user32.dll")]
+        private static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetProcessDpiAwareness(IntPtr process, out int value);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        /// <summary>
+        /// One-line description of the current DPI context, used to diagnose
+        /// captures coming out at a virtualised size (e.g. 2048x1152 on a
+        /// 2560x1440 @125% screen).
+        /// </summary>
+        public static string DescribeDpiContext()
+        {
+            string thread = "unknown";
+            try
+            {
+                IntPtr context = GetThreadDpiAwarenessContext();
+                if (AreDpiAwarenessContextsEqual(context, DpiAwarenessPerMonitorV2))
+                    thread = "per-monitor-v2";
+                else if (AreDpiAwarenessContextsEqual(context, DpiAwarenessPerMonitor))
+                    thread = "per-monitor";
+                else if (AreDpiAwarenessContextsEqual(context, DpiAwarenessSystem))
+                    thread = "system";
+                else if (AreDpiAwarenessContextsEqual(context, DpiAwarenessUnaware))
+                    thread = "unaware";
+            }
+            catch
+            {
+                // ignored
+            }
+
+            string process = "unknown";
+            try
+            {
+                int value;
+                if (GetProcessDpiAwareness(GetCurrentProcess(), out value) == 0)
+                    process = value == 0 ? "unaware" : value == 1 ? "system" : "per-monitor";
+            }
+            catch
+            {
+                // ignored
+            }
+
+            System.Drawing.Rectangle bounds = GetVirtualScreenBounds();
+            return "虚拟屏幕 " + bounds.Width + "×" + bounds.Height +
+                   "，系统 DPI " + GetDpiForSystem() + "，线程 " + thread + "，进程 " + process;
+        }
+
         public static System.Drawing.Rectangle GetVirtualScreenBounds()
         {
             return new System.Drawing.Rectangle(

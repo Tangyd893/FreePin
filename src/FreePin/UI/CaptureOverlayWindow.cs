@@ -306,6 +306,28 @@ namespace FreePin.UI
             UpdateChrome();
             UpdateFastCandidate(GetCursorScreen());
             OnSurfaceCursorMoved(this, EventArgs.Empty);
+            LogOverlaySize();
+        }
+
+        /// <summary>
+        /// Logs the logical and physical size of the overlay. Mismatches here
+        /// mean the process DPI context and the window DPI disagree, which is
+        /// what made the capture come out at a virtualised 2048x1152 size.
+        /// </summary>
+        private void LogOverlaySize()
+        {
+            try
+            {
+                System.Windows.DpiScale dpi = VisualTreeHelper.GetDpi(this);
+                Log.Info("覆盖层：DIP " + Math.Round(ActualWidth) + "×" + Math.Round(ActualHeight) +
+                         "，缩放 " + dpi.DpiScaleX.ToString("0.##") +
+                         "，物理 " + Math.Round(ActualWidth * dpi.DpiScaleX) + "×" +
+                         Math.Round(ActualHeight * dpi.DpiScaleY));
+            }
+            catch
+            {
+                // diagnostics only
+            }
         }
 
         private void PlaceCancelBadge()

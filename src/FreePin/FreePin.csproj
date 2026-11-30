@@ -18,12 +18,13 @@
     <Prefer32Bit>false</Prefer32Bit>
     <StartupObject>FreePin.Program</StartupObject>
     <ApplicationIcon>..\..\assets\freepin.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)..\..\tools\refasm\build\</TargetFrameworkRootPath>
     <AssemblyTitle>FreePin</AssemblyTitle>
     <Product>FreePin</Product>
-    <Description>杞婚噺鎴浘銆佽创鍥句笌鏂囧瓧璇嗗埆宸ュ叿</Description>
-    <Copyright>Copyright 漏 2026 FreePin</Copyright>
-    <Version>1.6.0</Version>
+    <Description>轻量截图、贴图与文字识别工具</Description>
+    <Copyright>Copyright © 2026 FreePin</Copyright>
+    <Version>1.6.1</Version>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
     <DebugSymbols>true</DebugSymbols>

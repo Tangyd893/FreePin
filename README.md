@@ -2,7 +2,7 @@
   <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Framework 4.8">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/UI-WPF-7B5AA6?style=for-the-badge" alt="WPF">
-  <img src="https://img.shields.io/badge/Version-1.6.0-B44E32?style=for-the-badge" alt="v1.6.0">
+  <img src="https://img.shields.io/badge/Version-1.6.1-B44E32?style=for-the-badge" alt="v1.6.1">
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge" alt="MIT">
 </p>
 
@@ -145,6 +145,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 - **工具条跟随选区**：优先出现在选区下方，放不下时自动翻到上方，再不行才放进选区内，并始终限制在屏幕内。
 - **可配置退出键**：进入截图遮罩后，按退出键即可取消；默认 `Esc`，可在设置中改成其他键。多按一个 Ctrl/Shift 不会影响退出（只要求配置的修饰键按下，多余的忽略）；遮罩右上角常驻「✕ 取消」按钮，**右键也能随时取消**，键盘失灵时不会被困在遮罩里。
 - **遮罩暗度**：0–100% 可调，设置页用应用图标实时预览；只有点击「保存」后才会应用到下一次截图。
+- **高 DPI 一致**：应用清单声明 PerMonitorV2，在 125%/150% 缩放下截图按物理像素 1:1 输出，遮罩窗口也精确覆盖整个屏幕，不会出现「按 Ctrl+1 后画面突然缩放、少一条边」。
 
 ### ✍️ 就地标注
 

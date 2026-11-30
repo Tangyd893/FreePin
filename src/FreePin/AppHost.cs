@@ -94,6 +94,7 @@ namespace FreePin
                 WarmSmartSelection();
 
                 Log.Info("FreePin 已启动，OCR: " + (_ocr.IsAvailable ? _ocr.LanguageName : "不可用"));
+                Log.Info("显示环境：" + NativeMethods.DescribeDpiContext());
             }
             catch (Exception ex)
             {
@@ -261,7 +262,9 @@ namespace FreePin
                     {
                         overlay.ContentRendered -= onFirstRendered;
                         Log.Info("截图已就绪：抓屏 " + captureMs + " ms，构造 " + (builtMs - captureMs) +
-                                 " ms，覆盖层显示 " + clock.ElapsedMilliseconds + " ms");
+                                 " ms，覆盖层显示 " + clock.ElapsedMilliseconds + " ms，画面 " +
+                                 frame.Bounds.Width + "×" + frame.Bounds.Height + " @" +
+                                 frame.Scale.ToString("0.##"));
                     };
                     overlay.ContentRendered += onFirstRendered;
                     overlay.Show();
@@ -272,7 +275,8 @@ namespace FreePin
                     _overlay.Reopen(frame, style, fullScreen, smartSelection, _settings.ExitHotkey,
                         _settings.CaptureDimOpacity, saveHint);
                     Log.Info("截图已就绪：抓屏 " + captureMs + " ms，复用覆盖层 " +
-                             clock.ElapsedMilliseconds + " ms");
+                             clock.ElapsedMilliseconds + " ms，画面 " + frame.Bounds.Width + "×" +
+                             frame.Bounds.Height + " @" + frame.Scale.ToString("0.##"));
                 }
             }
             catch (Exception ex)
