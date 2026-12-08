@@ -27,11 +27,15 @@ namespace FreePin.UI
         private double _zoom = 1.0;
         private double _fit = 1.0;
         private int _rotation;
+        private bool _flipX;
+        private bool _flipY;
         private bool _locked;
 
-        /// <summary>The image as it is currently displayed (rotation applied).</summary>
+        /// <summary>The image as it is currently displayed (rotation/mirror applied).</summary>
         public BitmapSource Source { get { return _displayed; } }
         public int Rotation { get { return _rotation; } }
+        public bool IsMirroredHorizontally { get { return _flipX; } }
+        public bool IsMirroredVertically { get { return _flipY; } }
         public bool IsLocked { get { return _locked; } }
 
         public PinWindow(BitmapSource image, double dpiScale, bool doubleClickCloses = true,
@@ -95,6 +99,8 @@ namespace FreePin.UI
                 new Separator(),
                 UiTheme.MenuItem("向右旋转 90°  (R)", (s, e) => Rotate(90)),
                 UiTheme.MenuItem("向左旋转 90°  (Shift+R)", (s, e) => Rotate(-90)),
+                UiTheme.MenuItem("水平镜像  (H)", (s, e) => FlipHorizontal()),
+                UiTheme.MenuItem("垂直镜像  (V)", (s, e) => FlipVertical()),
                 new Separator(),
                 UiTheme.MenuItem("不透明度 80%", (s, e) => Opacity = 0.8),
                 UiTheme.MenuItem("不透明度 60%", (s, e) => Opacity = 0.6),
@@ -151,6 +157,20 @@ namespace FreePin.UI
                 {
                     Rotate((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -90 : 90);
                     e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.H && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == 0)
+                {
+                    FlipHorizontal();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.V && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == 0)
+                {
+                    FlipVertical();
+                    e.Handled = true;
                 }
             };
             SourceInitialized += (s, e) =>
@@ -192,15 +212,40 @@ namespace FreePin.UI
                 return;
 
             _rotation = next;
+            Rebuild(true);
+        }
+
+        /// <summary>Mirrors the pin left/right, as seen on screen.</summary>
+        public void FlipHorizontal()
+        {
+            _flipX = !_flipX;
+            Rebuild(true);
+        }
+
+        /// <summary>Mirrors the pin top/bottom, as seen on screen.</summary>
+        public void FlipVertical()
+        {
+            _flipY = !_flipY;
+            Rebuild(true);
+        }
+
+        /// <summary>
+        /// Recomputes the displayed bitmap from the original with the current
+        /// rotation and mirrors. Flips are applied in screen space (after the
+        /// rotation), so "水平镜像" always mirrors what the user is looking at,
+        /// whatever the rotation is.
+        /// </summary>
+        private void Rebuild(bool keepCentre)
+        {
             double centreX = Left + Width / 2;
             double centreY = Top + Height / 2;
 
-            _displayed = CreateRotated(_original, _rotation);
+            _displayed = BuildDisplayed();
             _imageControl.Source = _displayed;
             UpdateBaseSize();
             ApplyZoomToWindow();
 
-            if (!double.IsNaN(centreX) && !double.IsNaN(centreY))
+            if (keepCentre && !double.IsNaN(centreX) && !double.IsNaN(centreY))
             {
                 Left = centreX - Width / 2;
                 Top = centreY - Height / 2;
@@ -210,19 +255,26 @@ namespace FreePin.UI
                     Math.Min(Top, SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 40));
             }
 
-            Log.Info("贴图旋转到 " + _rotation + "°（" + _displayed.PixelWidth + "×" +
+            Log.Info("贴图变换：旋转 " + _rotation + "°，水平镜像 " + (_flipX ? "开" : "关") +
+                     "，垂直镜像 " + (_flipY ? "开" : "关") + "（" + _displayed.PixelWidth + "×" +
                      _displayed.PixelHeight + "）");
         }
 
-        private static BitmapSource CreateRotated(BitmapSource source, int degrees)
+        private BitmapSource BuildDisplayed()
         {
-            int normalized = ((degrees % 360) + 360) % 360;
-            if (normalized == 0)
-                return source;
+            var group = new TransformGroup();
+            if (_rotation % 360 != 0)
+                group.Children.Add(new RotateTransform(_rotation));
+            if (_flipX || _flipY)
+                group.Children.Add(new ScaleTransform(_flipX ? -1 : 1, _flipY ? -1 : 1));
 
-            var rotated = new TransformedBitmap(source, new RotateTransform(normalized));
-            rotated.Freeze();
-            return rotated;
+            if (group.Children.Count == 0)
+                return _original;
+
+            group.Freeze();
+            var transformed = new TransformedBitmap(_original, group);
+            transformed.Freeze();
+            return transformed;
         }
 
         private void UpdateBaseSize()
