@@ -2,7 +2,7 @@
   <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Framework 4.8">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/UI-WPF-7B5AA6?style=for-the-badge" alt="WPF">
-  <img src="https://img.shields.io/badge/Version-1.7.0-B44E32?style=for-the-badge" alt="v1.7.0">
+  <img src="https://img.shields.io/badge/Version-1.8.0-B44E32?style=for-the-badge" alt="v1.8.0">
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge" alt="MIT">
 </p>
 
@@ -163,6 +163,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 
 - **`Ctrl+2` 贴图**：从剪贴板取图并置顶显示，可拖动、滚轮缩放、右键复制/识别文字/另存/关闭，`Esc` 关闭。
 - **贴图 2.0**：滚轮缩放（20%–500%）、`Ctrl+滚轮` 调整不透明度、右键锁定后鼠标点击穿透；超过屏幕的贴图会先自动缩放到工作区的 72%。
+- **贴图旋转**：右键菜单「向右 / 向左旋转 90°」，或贴图获得焦点后按 `R` / `Shift+R`；窗口跟着换宽高、以贴图中心为轴旋转，复制、OCR、另存为拿到的都是旋转后的画面。
 - **贴图管理**：托盘菜单「贴图管理」集中列出当前贴图，可定位、锁定/解锁或关闭；锁定后的贴图也能从这里恢复。
 - **双击关闭**：可在设置中开关；关闭后双击只激活贴图，仍可用右键或 `Esc` 关闭。
 - **`Ctrl+3` 最近截图**：缩略图列表；右键单张可复制、另存为或删除。窗口先立即出现，缩略图在后台分批解码填充，不必等所有大图解码完。
